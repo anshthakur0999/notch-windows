@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notch Privacy Policy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header>
+  <img src="logo.png" alt="Notch logo">
+  <h1>Notch Privacy Policy</h1>
+</header>
+<p class="dim">Last updated 26 November 2026. <a href="index.html">Back to Notch</a></p>
+
+<h2>In short</h2>
+<p>Notch runs on your PC and has no server of its own. Everything it keeps stays in a folder on your PC. If you connect Google Calendar, Notch talks to Google to sign you in and read your events, and to nobody else.</p>
+
+<h2>What Notch gets from Google</h2>
+<p>Only if you choose <b>Connect Google Calendar</b>:</p>
+<ul>
+  <li>Your <b>name and email address</b>, to show which account is connected.</li>
+  <li>Your <b>events for today and tomorrow</b> from your primary calendar. For each one Notch reads the title, start and end time, place, call link, whether it was cancelled, and whether you declined it. It reads the description and the guest list only to find a call link and your own reply. It does not keep them.</li>
+  <li>A <b>sign-in key</b> (a refresh token) that lets Notch read your calendar again without asking you to sign in each time.</li>
+</ul>
+<p>Notch asks Google for these permissions: <code>openid</code>, <code>email</code>, <code>profile</code> and <code>calendar.events.readonly</code>. The last one is view-only. Notch cannot create, change or delete events.</p>
+
+<h2>What Notch does with it</h2>
+<p>It shows your meetings in the Calendar tab, and works out when to show a small dot and a pop-up on the closed pill before a meeting starts. That is all. The data is not used for advertising, profiling or anything else.</p>
+
+<h2>Where it is kept</h2>
+<p>On your PC only, in <code>%APPDATA%\Notch</code>.</p>
+<ul>
+  <li>The sign-in key is in <code>gcal.token</code>, encrypted by Windows so that only your Windows user can read it.</li>
+  <li>The events, your name and your email address are in <code>calendar.json</code>, so the list shows at once when you open Notch.</li>
+</ul>
+<p>Nothing is sent to the people who make Notch or to any other server.</p>
+
+<h2>Who it is shared with</h2>
+<p>Nobody. Notch connects only to Google (<code>accounts.google.com</code>, <code>oauth2.googleapis.com</code> and <code>www.googleapis.com</code>). It has no analytics, no crash reports and no ads, and the people who make Notch cannot see your data. Your notes, clipboard history, file shelf and settings never leave your PC.</p>
+
+<h2>Removing your data</h2>
+<ul>
+  <li><b>Disconnect</b> on the Calendar tab's account page tells Google to cancel the sign-in, then deletes the sign-in key and the saved events from your PC.</li>
+  <li>You can also remove Notch's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+  <li>Deleting the folder <code>%APPDATA%\Notch</code> removes everything Notch has saved.</li>
+</ul>
+
+<h2>Google API Services User Data Policy</h2>
+<p>Notch's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the new version will replace this page and the date above will change.</p>
+
+<h2>Contact</h2>
+<p>Questions about this policy: open an issue at <a href="https://github.com/anshthakur0999/notch-windows/issues">github.com/anshthakur0999/notch-windows</a>.</p>
+
+<footer><a href="index.html">Notch</a> &middot; <a href="terms.html">Terms of Service</a></footer>
+</main>
+</body>
+</html>
