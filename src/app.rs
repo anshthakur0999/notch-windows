@@ -21,11 +21,14 @@ use crate::shelf::Shelf;
 use crate::timer::{self, Phase, Timer};
 use crate::ui::timer_view::PRESETS;
 use crate::audio;
+use crate::calhint;
+use crate::gcal;
 use crate::devices::{self, Device, Event};
 use crate::media::{self, Cmd, Media, Track};
 use crate::policy;
+use crate::ui::cal_tab::{self, CalBtn, Screen as CalScreen};
 use crate::ui::{
-    self, COLLAPSED_H, COLLAPSED_W, CARD_W, Capsule, CardView, DevicesView, EXPANDED_H, EXPANDED_W, ADDED_W, DROP_W, Hit, HitCtx, MediaView,
+    self, CalView, COLLAPSED_H, COLLAPSED_W, CARD_W, Capsule, CardView, DevicesView, EXPANDED_H, EXPANDED_W, ADDED_W, DROP_W, Hit, HitCtx, MediaView,
     NOTICE_MIN_W, PEEK_H, PEEK_TIMER_W, PeekView, SPARK_H, SPARK_W, ShelfView, TIMES_UP_W, TRACK_W, Tab, TimerField, TimerView, View, WIN_H,
     WIN_W, hover_w, rest_w,
 };
@@ -62,6 +65,8 @@ pub const WM_APP_MEDIA: u32 = WM_APP + 7;
 pub const WM_APP_VIZ: u32 = WM_APP + 8;
 /// The devices worker has a new list or something to say (a device connected, a battery ran low).
 pub const WM_APP_DEVICES: u32 = WM_APP + 9;
+/// The calendar worker has something new (a sign-in step, a read, a failure).
+pub const WM_APP_CALENDAR: u32 = WM_APP + 10;
 
 // All timers are one-shot: nothing ticks while the pill is idle.
 /// How long a tab's content takes to fade in after switching.
@@ -88,6 +93,17 @@ const T_DEVICE: usize = 11;
 const T_GONE: usize = 12;
 /// A ring is turning on the Devices tab (a connect, a search, a pairing): redraw it.
 const T_SPIN: usize = 13;
+/// The calendar is read again (about every 15 minutes), a ring is turning on the Calendar tab or the
+/// sign-in capsule, and the "Calendar connected" confirmation has been up long enough.
+const T_CAL: usize = 14;
+const T_CALSPIN: usize = 15;
+const T_CALTOAST: usize = 16;
+/// The next moment the calendar's dot or peeks can change (or a peek is waiting for a free pill).
+const T_CALHINT: usize = 17;
+const CAL_REFRESH_MS: u32 = 15 * 60 * 1000;
+const CAL_TOAST_MS: u32 = 3000;
+/// Opening the panel reads the calendar again only if the last read is older than this.
+const CAL_STALE_SECS: i64 = 60;
 
 /// How long the device capsule sweeps its ring before it opens, and how long the card and the short
 /// notices stay up (longer while the pointer is on them).
@@ -101,6 +117,13 @@ const GONE_WAIT_MS: u32 = 900;
 const OUT_REREADS: u8 = 18;
 const OUT_REREAD_MS: u32 = 1500;
 const OUT_REREAD_SLOW_MS: u32 = 4000;
+
+/// The heads-up peek on the collapsed pill: which one, for which event, and until when.
+struct CalPeek {
+    kind: calhint::Kind,
+    event: gcal::Event,
+    until: Instant,
+}
 
 /// The device card on show, and where it is in its life.
 struct DevCard {
@@ -303,6 +326,16 @@ pub struct App {
     pairs: RefCell<pair::Snapshot>,
     devcard: RefCell<Option<DevCard>>,
     gone: RefCell<Option<Device>>,
+    /// Google Calendar: which page of the tab is up, the "connected" confirmation on the collapsed
+    /// pill, and the sign-in state the last message saw (to tell a sign-in that just finished).
+    cal_screen: Cell<CalScreen>,
+    cal_toast: Cell<bool>,
+    cal_auth: RefCell<gcal::Auth>,
+    /// The heads-up peek on show, the peeks already shown or dismissed (event start, kind), and
+    /// whether the dot is lit.
+    cal_peek: RefCell<Option<CalPeek>>,
+    cal_done: RefCell<Vec<calhint::Done>>,
+    cal_dot: Cell<bool>,
 
     renderer: RefCell<Option<Renderer>>,
     pub store: RefCell<Store>,
@@ -402,6 +435,12 @@ impl App {
             pairs: RefCell::new(pair::Snapshot::default()),
             devcard: RefCell::new(None),
             gone: RefCell::new(None),
+            cal_screen: Cell::new(CalScreen::Main),
+            cal_toast: Cell::new(false),
+            cal_auth: RefCell::new(gcal::Auth::Out),
+            cal_peek: RefCell::new(None),
+            cal_done: RefCell::new(Vec::new()),
+            cal_dot: Cell::new(false),
             renderer: RefCell::new(Some(renderer)),
             store: RefCell::new(store),
             notes,
@@ -447,6 +486,13 @@ impl App {
         shell::watch_fullscreen(self.hwnd);
         crate::dnd::register(self.hwnd);
         devices::start(self.hwnd, WM_APP_DEVICES);
+        gcal::start(self.hwnd, WM_APP_CALENDAR, &data_dir());
+        *self.cal_auth.borrow_mut() = gcal::snapshot().auth;
+        gcal::refresh();
+        unsafe {
+            SetTimer(Some(self.hwnd), T_CAL, CAL_REFRESH_MS, None);
+        }
+        self.cal_hint_tick();
     }
 
     pub fn is_animating(&self) -> bool {
@@ -708,7 +754,7 @@ impl App {
             (s.copy_peek, s.copy_peek_preview, s.copy_peek_ms)
         };
         // (the time's-up and hover capsules outrank a copy toast)
-        if !enabled || self.open.get() || self.is_hidden() || self.capsule() != Capsule::None || self.h.get().pos > PEEK_H + 8.0 {
+        if !enabled || self.open.get() || self.is_hidden() || self.capsule_core() != Capsule::None || self.h.get().pos > PEEK_H + 8.0 {
             crate::log(&format!(
                 "copy peek skipped: enabled={enabled} open={} hidden={} h={:.0}",
                 self.open.get(),
@@ -813,6 +859,35 @@ impl App {
     /// The collapsed pill's shape: a capsule while the time is up, or while the cursor rests on it
     /// with a timer running; the plain pill otherwise.
     fn capsule(&self) -> Capsule {
+        let c = self.capsule_core();
+        // the calendar capsule only fills a gap: everything else on the pill outranks it (a copy
+        // peek too: it draws on the pill by itself)
+        let cal = self.cal_toast.get() || self.cal_auth.borrow().eq(&gcal::Auth::Waiting) || self.cal_peek.borrow().is_some();
+        if c == Capsule::None && !self.open.get() && cal && self.peek.borrow().is_none() { Capsule::Calendar } else { c }
+    }
+
+    /// What the calendar capsule says: the confirmation, the wait for the browser, or a heads-up peek.
+    fn cal_mode(&self) -> cal_tab::Mode {
+        let peek = self.cal_peek.borrow();
+        match peek.as_ref() {
+            _ if self.cal_toast.get() => cal_tab::Mode::Toast,
+            _ if self.cal_auth.borrow().eq(&gcal::Auth::Waiting) => cal_tab::Mode::Waiting,
+            Some(p) => cal_tab::Mode::Peek { join: p.event.join.is_some(), now: p.kind == calhint::Kind::Now },
+            None => cal_tab::Mode::Waiting,
+        }
+    }
+
+    /// The words of the heads-up peek on show.
+    fn cal_peek_data(&self) -> Option<cal_tab::PeekData> {
+        let peek = self.cal_peek.borrow();
+        let p = peek.as_ref()?;
+        let mins = (p.event.start - now_secs() as i64 + 59).div_euclid(60);
+        let now = p.kind == calhint::Kind::Now;
+        let join = p.event.join.is_some();
+        Some(cal_tab::PeekData { title: p.event.title.clone(), sub: cal_tab::peek_sub(now, mins, &p.event.place, join) })
+    }
+
+    fn capsule_core(&self) -> Capsule {
         Capsule::pick(
             self.open.get(),
             self.timer.borrow().phase(),
@@ -835,7 +910,15 @@ impl App {
             Capsule::Added => (ADDED_W, PEEK_H),
             Capsule::Track => (TRACK_W, PEEK_H),
             Capsule::Device => self.devcard.borrow().as_ref().map_or((SPARK_W, SPARK_H), DevCard::size),
-            Capsule::None => (rest_w(timer, media, shelf), COLLAPSED_H),
+            Capsule::Calendar => (
+                match self.cal_mode() {
+                    cal_tab::Mode::Toast => cal_tab::CAL_TOAST_W,
+                    cal_tab::Mode::Waiting => cal_tab::CAL_W,
+                    cal_tab::Mode::Peek { .. } => cal_tab::CAL_PEEK_W,
+                },
+                PEEK_H,
+            ),
+            Capsule::None => (rest_w(timer, media, shelf) + ui::dot_slot(timer, media, shelf, self.cal_dot.get()), COLLAPSED_H),
         }
     }
 
@@ -1405,6 +1488,186 @@ impl App {
     }
 
     /// The empty Devices tab's button: Windows' own Bluetooth page.
+    // ----------------------------------------------------------------- calendar
+
+    /// What the Calendar tab shows (an empty page while another tab is open: nothing needs it).
+    fn cal_page(&self) -> cal_tab::Page {
+        if self.tab.get() == Tab::Calendar {
+            let mut page = cal_tab::Page::build(&gcal::snapshot(), self.cal_screen.get(), now_secs() as i64);
+            page.heads = self.cfg().heads_up_min;
+            page
+        } else {
+            cal_tab::Page::default()
+        }
+    }
+
+    /// The calendar worker has news: a sign-in step, a finished read, a failure.
+    fn on_calendar(&self) {
+        let auth = gcal::snapshot().auth;
+        let before = std::mem::replace(&mut *self.cal_auth.borrow_mut(), auth.clone());
+        if before == gcal::Auth::Waiting && auth == gcal::Auth::Connected {
+            // signed in: the panel shows the list; a collapsed pill says so for a moment
+            self.cal_screen.set(CalScreen::Main);
+            if !self.open.get() {
+                self.cal_toast.set(true);
+                unsafe {
+                    SetTimer(Some(self.hwnd), T_CALTOAST, CAL_TOAST_MS, None);
+                }
+            }
+        }
+        if auth == gcal::Auth::Out {
+            self.cal_screen.set(CalScreen::Main);
+        }
+        self.cal_hint_tick();
+        self.settle_capsule();
+        self.cal_clock();
+        self.invalidate();
+    }
+
+    /// Keeps the ring turning (about 30 times a second) only while one is on show: the wait for the
+    /// browser, or a read under way on the Calendar tab. Otherwise nothing ticks.
+    fn cal_clock(&self) {
+        let waiting = *self.cal_auth.borrow() == gcal::Auth::Waiting;
+        let on_tab = self.open.get() && self.tab.get() == Tab::Calendar && (waiting || gcal::loading());
+        let on_pill = !self.open.get() && waiting && !self.cal_toast.get();
+        unsafe {
+            if on_tab || on_pill {
+                SetTimer(Some(self.hwnd), T_CALSPIN, 33, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), T_CALSPIN);
+            }
+        }
+    }
+
+    fn on_cal_click(&self, b: CalBtn) {
+        match b {
+            CalBtn::Connect => {
+                self.cal_screen.set(CalScreen::Main);
+                gcal::connect();
+            }
+            CalBtn::Cancel | CalBtn::NotNow => gcal::dismiss(),
+            CalBtn::Reopen => gcal::reopen_browser(),
+            CalBtn::Retry | CalBtn::Refresh => gcal::refresh(),
+            CalBtn::Copy => {
+                if let gcal::Auth::Failed(why) = gcal::snapshot().auth {
+                    clipboard::set_text(self.hwnd, &format!("Notch could not connect Google Calendar. {why}"));
+                }
+            }
+            CalBtn::Account => self.cal_screen.set(CalScreen::Account),
+            CalBtn::Back => self.cal_screen.set(if self.cal_screen.get() == CalScreen::Heads { CalScreen::Account } else { CalScreen::Main }),
+            CalBtn::Heads => self.cal_screen.set(CalScreen::Heads),
+            CalBtn::Set(mins) => {
+                self.settings.borrow_mut().heads_up_min = u32::from(mins);
+                self.save_settings();
+                self.cal_hint_tick();
+            }
+            CalBtn::PeekJoin => self.on_cal_peek_join(),
+            CalBtn::Keep => self.cal_screen.set(CalScreen::Account),
+            CalBtn::Disconnect => self.cal_screen.set(CalScreen::Confirm),
+            CalBtn::Confirm => {
+                gcal::disconnect();
+                self.cal_screen.set(CalScreen::Main);
+            }
+            CalBtn::Open => gcal::open_url("https://calendar.google.com/"),
+            CalBtn::More => {
+                let max = self.cal_page().max_scroll();
+                self.scroll.set((self.scroll.get() + 150.0).min(max));
+            }
+        }
+        if !matches!(b, CalBtn::More) {
+            self.scroll.set(0.0);
+        }
+        let (x, y) = self.mouse.get();
+        self.hover.set(self.hit_at(x, y));
+        self.cal_clock();
+        self.invalidate();
+    }
+
+    fn on_cal_peek_join(&self) {
+        let url = self.cal_peek.borrow().as_ref().and_then(|p| p.event.join.as_ref().map(|j| j.url.clone()));
+        if let Some(url) = url {
+            gcal::open_url(&url);
+        }
+        self.cal_peek_dismiss();
+    }
+
+    fn cal_peek_dismiss(&self) {
+        if self.cal_peek.borrow_mut().take().is_some() {
+            self.cal_hint_tick();
+            self.settle_capsule();
+            self.invalidate();
+        }
+    }
+
+    /// The pill is resting with nothing else to say, so a heads-up peek may take it.
+    fn cal_pill_free(&self) -> bool {
+        !self.open.get()
+            && !self.is_hidden()
+            && self.peek.borrow().is_none()
+            && self.capsule_core() == Capsule::None
+            && !self.cal_toast.get()
+            && !self.cal_auth.borrow().eq(&gcal::Auth::Waiting)
+    }
+
+    /// Works out what the pill says about the next event right now (the dot, a peek), and sets the one
+    /// timer for the next moment that can change it. Nothing polls.
+    fn cal_hint_tick(&self) {
+        let snap = gcal::snapshot();
+        let heads = self.cfg().heads_up_min;
+        // only a signed-in account has a dot or a peek (an expired one is not trusted to be current)
+        let events: &[gcal::Event] = if snap.auth == gcal::Auth::Connected { &snap.events } else { &[] };
+        let now = now_secs() as i64;
+        let over = self.cal_peek.borrow().as_ref().is_some_and(|p| Instant::now() >= p.until);
+        if over || events.is_empty() || heads == 0 {
+            self.cal_peek.borrow_mut().take();
+        }
+        let plan = calhint::plan(events, now, heads, &self.cal_done.borrow());
+        self.cal_dot.set(plan.dot.is_some());
+        let mut retry = false;
+        if self.cal_peek.borrow().is_none() {
+            if let Some((kind, i)) = plan.due {
+                if self.cal_pill_free() {
+                    let secs = if kind == calhint::Kind::Soon { calhint::SOON_SHOW } else { calhint::NOW_SHOW };
+                    let mut done = self.cal_done.borrow_mut();
+                    done.push((events[i].start, events[i].title.clone(), kind));
+                    if done.len() > 40 {
+                        done.remove(0);
+                    }
+                    *self.cal_peek.borrow_mut() = Some(CalPeek { kind, event: events[i].clone(), until: Instant::now() + Duration::from_secs(secs as u64) });
+                } else {
+                    retry = true; // waits its turn (the plan drops it once its grace is over)
+                }
+            }
+        }
+        let mut ms = plan.wake.map(|w| (w - now).max(0) as u64 * 1000 + 200);
+        let soonest = |a: Option<u64>, b: u64| Some(a.map_or(b, |a| a.min(b)));
+        if let Some(p) = self.cal_peek.borrow().as_ref() {
+            ms = soonest(ms, p.until.saturating_duration_since(Instant::now()).as_millis() as u64 + 50);
+        }
+        if retry {
+            ms = soonest(ms, 1000);
+        }
+        unsafe {
+            match ms {
+                Some(ms) => {
+                    SetTimer(Some(self.hwnd), T_CALHINT, ms.clamp(100, 86_400_000) as u32, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd), T_CALHINT);
+                }
+            }
+        }
+        self.settle_capsule();
+        self.invalidate();
+    }
+
+    fn on_cal_join(&self, i: usize) {
+        let url = gcal::snapshot().events.get(i).and_then(|e| e.join.as_ref()).map(|j| j.url.clone());
+        if let Some(url) = url {
+            gcal::open_url(&url);
+        }
+    }
+
     fn open_bt_settings(&self) {
         unsafe {
             windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), w!("ms-settings:bluetooth"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
@@ -1702,6 +1965,7 @@ impl App {
             let (devs, outputs, devcard) = (self.devs.borrow(), self.outputs.borrow(), self.devcard.borrow());
             let (avail, pairs, rows) = (self.avail.borrow(), self.pairs.borrow(), self.tab_rows());
             let card = devcard.as_ref().map(|c| CardView { card: &c.card, age: c.since.elapsed().as_secs_f32(), spark: c.spark });
+            let cal_page = self.cal_page();
             let (timer_input, timer_label) = (self.timer_input.borrow(), self.timer_label.borrow());
             let (tnow, parsed) = (Instant::now(), timer::parse(&timer_input));
             let ends = shell::clock_after(if timer.phase() == Phase::Idle { parsed.unwrap_or(0) } else { timer.left_secs(tnow) });
@@ -1752,6 +2016,7 @@ impl App {
                     clock: clock(),
                 },
                 card,
+                cal: CalView { page: &cal_page, mode: self.cal_mode(), peek: self.cal_peek_data(), dot: self.cal_dot.get(), clock: clock() },
             };
             match ui::pill::draw(r, &view) {
                 Ok(()) => false,
@@ -1868,6 +2133,9 @@ impl App {
         self.shelf_toast_clear();
         self.track_toast_clear();
         self.device_clear();
+        self.cal_toast.set(false);
+        self.cal_peek.borrow_mut().take(); // the panel is open: the peek has nothing left to say
+        gcal::refresh_after(CAL_STALE_SECS);
         if self.tab.get() == Tab::Shelf {
             self.shelf_refresh();
         }
@@ -1879,6 +2147,7 @@ impl App {
         self.set_targets(EXPANDED_W, EXPANDED_H);
         self.sync_viz();
         self.media_clock();
+        self.cal_clock();
     }
 
     /// Opens (or keeps open) until explicitly dismissed, and takes keyboard focus.
@@ -1958,10 +2227,13 @@ impl App {
             self.query.borrow_mut().clear();
             self.invalidate_list();
             self.hover_peek.set(false);
+            self.cal_screen.set(CalScreen::Main);
             self.to_rest(); // the plain pill, or the "Time's up" capsule if the time ran out
             self.sync_viz();
             self.media_clock();
             self.spin_clock();
+            self.cal_clock();
+            self.cal_hint_tick();
 
             if ours {
                 let prev = self.prev_fg.get();
@@ -1986,6 +2258,7 @@ impl App {
         if self.tab.get() == Tab::Devices {
             self.leave_devices();
         }
+        self.cal_screen.set(CalScreen::Main);
         self.tab.set(t);
         if self.expanded() && !shell::reduced_motion() {
             self.tab_at.set(Some(Instant::now()));
@@ -2013,6 +2286,7 @@ impl App {
         self.sync_viz();
         self.media_clock();
         self.spin_clock();
+        self.cal_clock();
         self.invalidate();
     }
 
@@ -2084,6 +2358,7 @@ impl App {
         let empty = NoteTabs::empty();
         let Some(list) = list.as_ref() else { return Hit::None };
         let rows = self.tab_rows();
+        let cal_page = self.cal_page();
         ui::hit_test(
             x,
             y,
@@ -2104,6 +2379,8 @@ impl App {
                 can_next: self.track.borrow().as_ref().is_some_and(|t| t.can_next),
                 dev: rows.shape(),
                 card_buttons: self.devcard.borrow().as_ref().is_some_and(|c| c.card.has_buttons() && !c.sparking),
+                cal: &cal_page,
+                cal_mode: self.cal_mode(),
             },
         )
     }
@@ -2195,6 +2472,10 @@ impl App {
         if self.hover_peek.replace(false) {
             self.to_rest(); // the hover capsule goes back to the plain pill
         }
+        // "starting now" stays until you move away from the pill
+        if self.cal_peek.borrow().as_ref().is_some_and(|p| p.kind == calhint::Kind::Now) {
+            self.cal_peek_dismiss();
+        }
     }
 
     fn on_click(&self, px: i32, py: i32, shift: bool) {
@@ -2214,6 +2495,11 @@ impl App {
                 Hit::Pill if self.capsule() == Capsule::Added => self.open_sticky(Some(Tab::Shelf)),
                 Hit::Pill if self.capsule() == Capsule::Track => self.open_sticky(Some(Tab::Media)),
                 Hit::Pill if self.capsule() == Capsule::Device => self.open_sticky(Some(Tab::Devices)),
+                // a peek is dismissed by a click; the wait for the browser opens the panel
+                Hit::Pill if self.capsule() == Capsule::Calendar && matches!(self.cal_mode(), cal_tab::Mode::Peek { .. }) => self.cal_peek_dismiss(),
+                Hit::Pill if self.capsule() == Capsule::Calendar => self.open_sticky(Some(Tab::Calendar)),
+                Hit::Cal(CalBtn::Cancel) => gcal::dismiss(),
+                Hit::Cal(CalBtn::PeekJoin) => self.on_cal_peek_join(),
                 Hit::DeviceUse => self.on_device_use(),
                 Hit::DeviceClose => self.device_clear(),
                 Hit::Pill => self.open_sticky(None),
@@ -2236,6 +2522,9 @@ impl App {
             Hit::TabShelf => self.set_tab(Tab::Shelf),
             Hit::TabMedia => self.set_tab(Tab::Media),
             Hit::TabDevices => self.set_tab(Tab::Devices),
+            Hit::TabCalendar => self.set_tab(Tab::Calendar),
+            Hit::Cal(b) => self.on_cal_click(b),
+            Hit::CalJoin(i) => self.on_cal_join(i),
             Hit::OutputRow(i) => self.on_output_click(i),
             Hit::BtSettings => self.open_bt_settings(),
             Hit::DeviceDisconnect(i) => self.on_link_click(i, false),
@@ -2367,6 +2656,14 @@ impl App {
             self.invalidate();
             return;
         }
+        if self.expanded() && self.tab.get() == Tab::Calendar {
+            let max = self.cal_page().max_scroll();
+            self.scroll.set((self.scroll.get() - delta as f32 / 120.0 * 60.0).clamp(0.0, max));
+            let (x, y) = self.mouse.get();
+            self.hover.set(self.hit_at(x, y));
+            self.invalidate();
+            return;
+        }
         if !self.expanded() || self.tab.get() != Tab::Clipboard {
             return;
         }
@@ -2454,6 +2751,10 @@ impl App {
                 if self.tab.get() == Tab::Clipboard && !self.query.borrow().is_empty() {
                     self.query.borrow_mut().clear(); // first Esc clears the search
                     self.query_changed();
+                } else if self.expanded() && self.tab.get() == Tab::Calendar && self.cal_screen.get() != CalScreen::Main {
+                    // the account page and its question close one step at a time
+                    self.cal_screen.set(if matches!(self.cal_screen.get(), CalScreen::Confirm | CalScreen::Heads) { CalScreen::Account } else { CalScreen::Main });
+                    self.invalidate();
                 } else {
                     self.collapse();
                 }
@@ -2763,6 +3064,22 @@ impl App {
             T_TRACK => self.track_toast_clear(),
             T_DEVICE => self.device_stage(),
             T_GONE => self.gone_resolved(),
+            T_CAL => {
+                gcal::refresh();
+                unsafe {
+                    SetTimer(Some(self.hwnd), T_CAL, CAL_REFRESH_MS, None);
+                }
+            }
+            T_CALHINT => self.cal_hint_tick(),
+            T_CALSPIN => {
+                self.invalidate();
+                self.cal_clock();
+            }
+            T_CALTOAST => {
+                self.cal_toast.set(false);
+                self.settle_capsule();
+                self.invalidate();
+            }
             T_SPIN => {
                 self.invalidate();
                 self.spin_clock();
@@ -3115,6 +3432,17 @@ impl App {
                 }
                 WM_APP_DEVICES => {
                     self.on_devices();
+                    LRESULT(0)
+                }
+                // the PC woke up (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC): timers ran late or not at all, so
+                // read the calendar again once the network is likely back, and re-aim the heads-up now
+                0x0218 if wp.0 == 0x0012 => {
+                    SetTimer(Some(hwnd), T_CAL, 8000, None);
+                    self.cal_hint_tick();
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                }
+                WM_APP_CALENDAR => {
+                    self.on_calendar();
                     LRESULT(0)
                 }
                 WM_APP_VIZ => {

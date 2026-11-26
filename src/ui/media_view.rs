@@ -196,8 +196,8 @@ pub fn draw(r: &Renderer, v: &View, alpha: f32) {
             "No audio is sampled right now"
         }
     };
-    r.text(note, F::Hint, RectF { l: p.l + 20.0, t: cy - 9.0, r: p.l + 300.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
-    pill::collapse_hint(r, cy, alpha);
+    r.text(note, F::Hint, RectF { l: p.l + 20.0, t: cy - 9.0, r: btn_pin().l - 8.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
+    pill::footer_keys(r, v, cy, alpha);
 }
 
 fn draw_empty(r: &Renderer, alpha: f32) {

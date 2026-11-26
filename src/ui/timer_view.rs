@@ -255,12 +255,12 @@ pub fn draw(r: &Renderer, v: &View, alpha: f32) {
     let cy = p.t + FOOTER_CY;
     pill::hline(r, p.t + FOOTER_SEP, alpha);
     r.text(
-        "Keeps running in the pill when you collapse",
+        "Keeps running when you collapse",
         F::Hint,
-        RectF { l: p.l + 20.0, t: cy - 9.0, r: p.l + 300.0, b: cy + 9.0 }.d2d(),
+        RectF { l: p.l + 20.0, t: cy - 9.0, r: btn_pin().l - 8.0, b: cy + 9.0 }.d2d(),
         color(r.pal.muted, alpha),
     );
-    pill::collapse_hint(r, cy, alpha);
+    pill::footer_keys(r, v, cy, alpha);
 }
 
 fn draw_form(r: &Renderer, v: &View, alpha: f32) {
@@ -654,13 +654,13 @@ mod tests {
     }
 
     #[test]
-    fn the_header_has_room_for_six_tabs_and_the_buttons() {
-        let expect = [Hit::TabNotes, Hit::TabClip, Hit::TabTimer, Hit::TabShelf, Hit::TabMedia, Hit::TabDevices];
+    fn the_header_has_room_for_seven_tabs_and_the_collapse_button() {
+        let expect = [Hit::TabNotes, Hit::TabClip, Hit::TabTimer, Hit::TabShelf, Hit::TabMedia, Hit::TabDevices, Hit::TabCalendar];
         for open in Tab::ALL {
             for timer_on in [false, true] {
                 let h = header(open, timer_on);
                 assert!(h.seg.windows(2).all(|w| w[0].r < w[1].l), "{open:?}: tabs do not touch");
-                assert!(h.seg[5].r <= h.bg.r && h.bg.r < btn_pin().l, "{open:?}: the track ends before the pin");
+                assert!(h.seg[6].r <= h.bg.r && h.bg.r < btn_collapse().l, "{open:?}: the track ends before the collapse button");
                 assert!(h.seg.iter().all(|s| s.w() >= 35.9), "{open:?}: even an icon-only tab is wide enough to hit");
                 for (i, t) in Tab::ALL.into_iter().enumerate() {
                     let c = h.of(t);
@@ -691,6 +691,8 @@ mod tests {
             can_next: false,
             dev: Default::default(),
             card_buttons: false,
+            cal: &crate::ui::cal_tab::Page::default(),
+            cal_mode: Default::default(),
         };
         hit_test(x, y, &ctx)
     }

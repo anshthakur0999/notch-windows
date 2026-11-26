@@ -4,13 +4,17 @@
 mod anim;
 mod app;
 mod audio;
+mod calhint;
 mod cli;
 mod clipboard;
 mod devices;
 mod dnd;
+mod gcal;
+mod http;
 mod link;
 mod media;
 mod notes;
+mod oauth;
 mod pair;
 mod peek;
 mod policy;

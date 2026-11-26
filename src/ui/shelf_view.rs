@@ -92,10 +92,8 @@ pub fn draw(r: &Renderer, v: &View, alpha: f32) {
     let cy = p.t + FOOTER_CY;
     pill::hline(r, p.t + FOOTER_SEP, alpha);
     let hint = if empty { "Or drag files onto the pill from anywhere" } else { "Drag a tile out to copy it into any app" };
-    r.text(hint, F::Hint, RectF { l: p.l + 20.0, t: cy - 9.0, r: p.l + 300.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
-    if empty {
-        pill::collapse_hint(r, cy, alpha);
-    }
+    r.text(hint, F::Hint, RectF { l: p.l + 20.0, t: cy - 9.0, r: btn_pin().l - 8.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
+    pill::footer_keys(r, v, cy, alpha);
 }
 
 fn draw_empty(r: &Renderer, v: &View, alpha: f32) {

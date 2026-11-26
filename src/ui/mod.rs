@@ -4,6 +4,7 @@
 //! the visible pill is drawn centred at the top of that area. All expanded-state layout is
 //! expressed as offsets from the expanded pill's top-left corner (see `at`).
 
+pub mod cal_tab;
 pub mod clip_list;
 pub mod devices_tab;
 pub mod devices_view;
@@ -72,6 +73,13 @@ pub fn rest_w(timer: bool, media: bool, shelf: bool) -> f32 {
     }
 }
 
+/// Room added to the right of a resting pill that carries two or more chips (timer, media, shelf)
+/// while the calendar dot is lit: their margins are only about 10, too tight for the dot. One chip
+/// leaves plenty of room.
+pub fn dot_slot(timer: bool, media: bool, shelf: bool, dot: bool) -> f32 {
+    if dot && [timer, media, shelf].iter().filter(|b| **b).count() >= 2 { 16.0 } else { 0.0 }
+}
+
 /// The hover capsule's width: the timer's, with the media buttons added at the right, or the media
 /// capsule (art, title, play) when no timer runs.
 pub fn hover_w(timer: bool, shelf: bool, media: bool) -> f32 {
@@ -93,6 +101,8 @@ pub enum Capsule {
     Track,
     /// A device connected, ran low or was switched to: the card (see `devices_view`).
     Device,
+    /// The Calendar sign-in: waiting for the browser, then "connected" (see `cal_tab`).
+    Calendar,
 }
 
 impl Capsule {
@@ -137,10 +147,11 @@ pub enum Tab {
     Shelf,
     Media,
     Devices,
+    Calendar,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Notes, Tab::Clipboard, Tab::Timer, Tab::Shelf, Tab::Media, Tab::Devices];
+    pub const ALL: [Tab; 7] = [Tab::Notes, Tab::Clipboard, Tab::Timer, Tab::Shelf, Tab::Media, Tab::Devices, Tab::Calendar];
 
     /// The tab after this one (the Tab key).
     pub fn next(self) -> Tab {
@@ -154,7 +165,7 @@ pub enum Hit {
     Pill,
     TabNotes,
     TabClip,
-    /// Header "keep open" pin button.
+    /// The footer's "keep open" pin button.
     BtnPin,
     /// Header collapse chevron.
     BtnCollapse,
@@ -206,6 +217,10 @@ pub enum Hit {
     /// Bluetooth settings (a button, or the link under a row that failed), and the device card's
     /// "Use for audio" and x.
     TabDevices,
+    TabCalendar,
+    /// The Calendar tab's buttons, and an event's Join button (by position in the events read).
+    Cal(cal_tab::CalBtn),
+    CalJoin(usize),
     OutputRow(usize),
     BtSettings,
     DeviceUse,
@@ -274,11 +289,11 @@ pub fn at(dx: f32, dy: f32, w: f32, h: f32) -> RectF {
 }
 
 // ---- header ----
-/// The header's tab segments in tab order (notepad, clipboard, timer, shelf, media, devices) and the
-/// track behind them.
+/// The header's tab segments in tab order (notepad, clipboard, timer, shelf, media, devices,
+/// calendar) and the track behind them.
 pub struct Header {
     pub bg: RectF,
-    pub seg: [RectF; 6],
+    pub seg: [RectF; 7],
 }
 
 impl Header {
@@ -287,9 +302,9 @@ impl Header {
     }
 }
 
-/// The open tab shows its label and the others just their icon, so six fit: the worst case is
-/// Clipboard open with a timer running, and the track still ends before the pin button. The timer's
-/// segment stays wide while it shows a readout (wide enough for "1:24:58" next to the ring).
+/// The open tab shows its label and the others just their icon, so seven fit: the worst case is
+/// Clipboard open with a timer running, and the track still ends before the collapse chevron. The
+/// timer's segment stays wide while it shows a readout (wide enough for "1:24:58" next to the ring).
 pub fn header(open: Tab, timer_on: bool) -> Header {
     let labelled = |t: Tab| match t {
         Tab::Notes => 96.0,
@@ -298,9 +313,10 @@ pub fn header(open: Tab, timer_on: bool) -> Header {
         Tab::Shelf => 78.0,
         Tab::Media => 84.0,
         Tab::Devices => 92.0,
+        Tab::Calendar => 98.0,
     };
     const ICON_ONLY: f32 = 36.0;
-    const GAP: f32 = 3.0;
+    const GAP: f32 = 2.0;
     let mut x = 9.3;
     let seg = Tab::ALL.map(|t| {
         let w = if t == open || (t == Tab::Timer && timer_on) { labelled(t) } else { ICON_ONLY };
@@ -310,8 +326,10 @@ pub fn header(open: Tab, timer_on: bool) -> Header {
     });
     Header { bg: at(6.0, 6.0, x - GAP + 3.3 - 6.0, 44.0), seg }
 }
+/// The "keep open" pin, in the footer just left of the "Esc to collapse" hint (which is about 125
+/// wide, and sits 20 from the right edge).
 pub fn btn_pin() -> RectF {
-    at(360.0, 13.0, 30.0, 30.0)
+    at(EXPANDED_W - 20.0 - 126.0 - 8.0 - 30.0, FOOTER_CY - 15.0, 30.0, 30.0)
 }
 pub fn btn_collapse() -> RectF {
     at(400.0, 13.0, 30.0, 30.0)
@@ -321,9 +339,9 @@ pub fn btn_collapse() -> RectF {
 pub fn search_rect() -> RectF {
     at(9.3, 53.5, 421.4, 37.4)
 }
-/// Where the scrolling list is cut off at the bottom (offset from the pill top). Far enough above
-/// the pill's rounded bottom corners that a highlighted row never pokes out past them.
-pub const LIST_BOTTOM: f32 = EXPANDED_H - 12.0;
+/// Where the scrolling list is cut off at the bottom (offset from the pill top): just above the
+/// footer rule.
+pub const LIST_BOTTOM: f32 = FOOTER_SEP - 4.0;
 /// Region the scrolling list is clipped to.
 pub fn list_viewport() -> RectF {
     at(0.0, 94.0, EXPANDED_W, LIST_BOTTOM - 94.0)
@@ -385,6 +403,9 @@ pub struct HitCtx<'a> {
     /// What the Devices tab lists, and whether the device card on show has buttons.
     pub dev: devices_tab::Shape<'a>,
     pub card_buttons: bool,
+    /// The Calendar tab's page, and what its capsule on the collapsed pill says (for hit-testing).
+    pub cal: &'a cal_tab::Page,
+    pub cal_mode: cal_tab::Mode,
 }
 
 pub fn hit_test(x: f32, y: f32, c: &HitCtx) -> Hit {
@@ -398,6 +419,7 @@ pub fn hit_test(x: f32, y: f32, c: &HitCtx) -> Hit {
             Capsule::Hover => timer_view::hover_hit(pill, x, y, c.shelf_n > 0, c.timer != Phase::Idle, c.media),
             Capsule::TimesUp => timer_view::times_up_hit(pill, x, y),
             Capsule::Device => devices_view::card_hit(pill, x, y, c.card_buttons),
+            Capsule::Calendar => cal_tab::pill_hit(pill, x, y, c.cal_mode),
         };
     }
     let tabs = header(c.tab, c.timer != Phase::Idle);
@@ -408,6 +430,7 @@ pub fn hit_test(x: f32, y: f32, c: &HitCtx) -> Hit {
         (Tab::Shelf, Hit::TabShelf),
         (Tab::Media, Hit::TabMedia),
         (Tab::Devices, Hit::TabDevices),
+        (Tab::Calendar, Hit::TabCalendar),
     ] {
         if tabs.of(t).contains(x, y) {
             return hit;
@@ -453,6 +476,11 @@ pub fn hit_test(x: f32, y: f32, c: &HitCtx) -> Hit {
                 return hit;
             }
         }
+        Tab::Calendar => {
+            if let Some(hit) = cal_tab::hit(x, y, c.scroll, c.cal) {
+                return hit;
+            }
+        }
     }
     Hit::Pill
 }
@@ -492,6 +520,19 @@ pub struct View<'a> {
     /// The Devices tab's lists, and the card on show on the collapsed pill.
     pub devices: DevicesView<'a>,
     pub card: Option<CardView<'a>>,
+    pub cal: CalView<'a>,
+}
+
+/// What the Calendar tab and its capsule draw.
+pub struct CalView<'a> {
+    pub page: &'a cal_tab::Page,
+    /// What the calendar capsule on the collapsed pill says (when `Capsule::Calendar` is up).
+    pub mode: cal_tab::Mode,
+    pub peek: Option<cal_tab::PeekData>,
+    /// An event is about to start: the lime dot on the resting pill and on the Calendar tab.
+    pub dot: bool,
+    /// Seconds, for the ring that turns.
+    pub clock: f32,
 }
 
 /// What the Devices tab and the device card draw.
@@ -629,6 +670,18 @@ mod tests {
         assert_eq!(Capsule::pick(false, Idle, false, true, false, false, false, true), Capsule::Drop, "a file drag beats it");
         assert_eq!(Capsule::pick(false, Idle, false, false, true, false, false, true), Capsule::Added);
         assert_eq!(Capsule::pick(true, Idle, false, false, false, false, false, true), Capsule::None, "the open panel has no capsule");
+    }
+
+    #[test]
+    fn the_calendar_dot_gets_its_own_room_only_beside_two_or_more_chips() {
+        assert_eq!(dot_slot(true, false, false, true), 0.0);
+        assert_eq!(dot_slot(false, false, false, true), 0.0);
+        assert_eq!(dot_slot(true, false, true, true), 16.0);
+        assert_eq!(dot_slot(true, true, true, true), 16.0);
+        assert_eq!(dot_slot(true, true, true, false), 0.0, "no dot, no room");
+        // the chips stay centred in what was the pill before, so they fit as they always did
+        let w = rest_w(true, true, true) + dot_slot(true, true, true, true);
+        assert!(w <= WIN_W);
     }
 
     #[test]

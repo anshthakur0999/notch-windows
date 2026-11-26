@@ -42,9 +42,18 @@ pub fn key_hint(r: &Renderer, key: &str, label: &str, cy: f32, alpha: f32) {
     keycap(r, key, label_l - 7.0 - key_w, cy, alpha);
 }
 
-/// "[Esc] to collapse".
-pub fn collapse_hint(r: &Renderer, cy: f32, alpha: f32) {
+/// The footer's right end: the "keep open" pin, then "[Esc] to collapse".
+pub fn footer_keys(r: &Renderer, v: &View, cy: f32, alpha: f32) {
     key_hint(r, "Esc", "to collapse", cy, alpha);
+    let pal = r.pal;
+    let pin = btn_pin();
+    if v.keep_open {
+        r.fill_circle(pin.cx(), pin.cy(), 15.0, color(mix(pal.body, pal.cal, 0.16), alpha));
+    } else if v.hover == Hit::BtnPin {
+        r.fill_circle(pin.cx(), pin.cy(), 14.0, color(pal.wash, 0.07 * alpha));
+    }
+    let c = if v.keep_open { pal.cal } else if v.hover == Hit::BtnPin { pal.text } else { pal.muted };
+    r.pin(pin.cx(), pin.cy(), 15.0, color(c, alpha), v.keep_open);
 }
 
 pub fn keycap_width(r: &Renderer, text: &str) -> f32 {
@@ -88,8 +97,15 @@ pub fn draw(r: &mut Renderer, v: &View) -> Result<()> {
     let chips = (v.timer.active() || !v.shelf.items.is_empty() || v.media.is_some()) && v.timer.capsule == Capsule::None;
     let dash = if chips || v.timer.capsule != Capsule::None { 0.0 } else { 1.0 - dash_gone };
     draw_body(r, pill, rad, t, body_a, dash);
+    // an event is about to start: a small lime dot at the right end of the resting pill, in room
+    // made for it when the chips would be too close
+    let slot = dot_slot(v.timer.active(), v.media.is_some(), !v.shelf.items.is_empty(), v.cal.dot);
     if chips {
-        shelf_view::draw_resting(r, v, pill, (1.0 - t * 4.0).clamp(0.0, 1.0) * (1.0 - dash_gone));
+        shelf_view::draw_resting(r, v, RectF { r: pill.r - slot, ..pill }, (1.0 - t * 4.0).clamp(0.0, 1.0) * (1.0 - dash_gone));
+    }
+    let dot_a = (1.0 - t * 4.0).clamp(0.0, 1.0) * (1.0 - dash_gone);
+    if v.cal.dot && v.timer.capsule == Capsule::None && dot_a > 0.01 {
+        r.fill_circle(pill.r - 12.0, pill.cy(), 3.7, color(r.pal.cal, dot_a));
     }
 
     if let Some(p) = peek {
@@ -102,6 +118,7 @@ pub fn draw(r: &mut Renderer, v: &View) -> Result<()> {
         Capsule::Added => shelf_view::draw_added(r, v, pill),
         Capsule::Track => media_view::draw_banner(r, v, pill),
         Capsule::Device => devices_view::draw_card(r, v, pill),
+        Capsule::Calendar => cal_tab::draw_capsule(r, v, pill),
         Capsule::None => {}
     }
 
@@ -120,6 +137,7 @@ pub fn draw(r: &mut Renderer, v: &View) -> Result<()> {
             Tab::Shelf => shelf_view::draw(r, v, alpha),
             Tab::Media => media_view::draw(r, v, alpha),
             Tab::Devices => devices_tab::draw(r, v, alpha),
+            Tab::Calendar => cal_tab::draw(r, v, alpha),
         }
         r.pop_clip();
     }
@@ -248,6 +266,7 @@ fn draw_header(r: &Renderer, v: &View, alpha: f32) {
         ("Shelf", None, Tab::Shelf, Hit::TabShelf, pal.shelf),
         ("Media", None, Tab::Media, Hit::TabMedia, pal.media),
         ("Devices", Some('\u{E702}'), Tab::Devices, Hit::TabDevices, pal.device),
+        ("Calendar", Some('\u{E787}'), Tab::Calendar, Hit::TabCalendar, pal.cal),
     ];
     for (label, glyph, tab, hit, accent) in tabs {
         let rect = hd.of(tab);
@@ -274,16 +293,14 @@ fn draw_header(r: &Renderer, v: &View, alpha: f32) {
             let text = RectF { l: rect.l + 35.8, t: rect.t, r: rect.r - 4.0, b: rect.b };
             r.text(label, F::Seg, text.d2d(), color(fg, alpha));
         }
+        // an event is about to start: a lime dot on the Calendar icon
+        if tab == Tab::Calendar && !active && v.cal.dot {
+            r.fill_circle(rect.cx() + 8.0, rect.cy() - 8.0, 5.2, color(pal.seg, alpha));
+            r.fill_circle(rect.cx() + 8.0, rect.cy() - 8.0, 3.7, color(pal.cal, alpha));
+        }
     }
 
-    // keep-open pin and collapse chevron
-    let pin = btn_pin();
-    if v.hover == Hit::BtnPin {
-        r.fill_circle(pin.cx(), pin.cy(), 14.0, color(pal.wash, 0.07 * alpha));
-    }
-    let pin_c = if v.keep_open { pal.pin } else if v.hover == Hit::BtnPin { pal.text } else { pal.muted };
-    r.pin(pin.cx(), pin.cy(), 15.0, color(pin_c, alpha), v.keep_open);
-
+    // collapse chevron (the keep-open pin is in the footer)
     let ch = btn_collapse();
     if v.hover == Hit::BtnCollapse {
         r.fill_circle(ch.cx(), ch.cy(), 14.0, color(pal.wash, 0.07 * alpha));

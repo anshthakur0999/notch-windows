@@ -7,7 +7,7 @@
 [![Latest release](https://img.shields.io/github/v/release/anshthakur0999/notch-windows)](https://github.com/anshthakur0999/notch-windows/releases/latest)
 
 A small floating pill at the top of your screen, like a Dynamic Island for Windows. Hover it and it
-opens; move away and it closes. Inside are six tools:
+opens; move away and it closes. Inside are seven tools:
 
 * **Notepad**: quick notes as tabs, saved as you type.
 * **Clipboard**: a searchable history of what you copied; click an entry to paste it.
@@ -16,6 +16,7 @@ opens; move away and it closes. Inside are six tools:
 * **Media**: what's playing in your browser or music app, with play / pause, skip and seek.
 * **Devices**: battery levels of your Bluetooth earbuds, mouse and controller, and one-click
   audio switching.
+* **Calendar**: your next meetings from Google Calendar, with a Join button for calls.
 
 It is one small exe with no installer, and it uses next to no CPU while you're not touching it.
 
@@ -50,7 +51,7 @@ first time. To check your download, compare `certutil -hashfile notch.exe SHA256
 | Open the pill | Hover it, click it, or press `Win+Alt+N` |
 | Open the clipboard | `Win+Alt+V`, then just start typing to search |
 | Switch tools | Click a tab in the header, or press `Tab` |
-| Keep it open | Click the pin in the header |
+| Keep it open | Click the pin next to **Esc** at the bottom |
 | Close it | Move the mouse away, press `Esc`, or click another app |
 | Hide / show the pill | `Win+Alt+H`, or the tray menu |
 
@@ -140,6 +141,30 @@ Good to know:
 * Audio switching uses a part of Windows that Microsoft doesn't document, so a Windows update could
   break it. The rest of Notch would keep working.
 
+## Calendar
+
+Shows today's and tomorrow's events from your Google Calendar, read-only. Notch can't change,
+add or delete anything.
+
+* **Connect Google Calendar** opens your normal browser, where you sign in with Google and allow
+  view-only access. Notch never sees your password. It waits up to 5 minutes for the answer, and
+  **Cancel** stops it. While you're in the browser the closed pill says **Waiting for Google**.
+* The list shows each event's time, length and place or call service. The event that's running is
+  highlighted with a progress bar. **Join** opens its Google Meet, Zoom or Teams link.
+* The list reads your **primary** calendar on open, then every 15 minutes, and **↻** reads it now.
+  Declined and cancelled events are left out.
+* Offline, or when Google no longer accepts the sign-in, the last events stay on screen with a
+  banner (**Retry** or **Reconnect**).
+* Before an event starts the closed pill shows a small lime dot (also on the Calendar tab's icon),
+  then briefly peeks with its name, how soon it starts and **Join**, and peeks again when it starts.
+  A peek waits its turn behind copy and device pop-ups. **Heads-up** on the account page sets how
+  early (5, 10 or 15 minutes, or Off).
+* The round button with your initial opens the account page. **Disconnect** signs out of Google,
+  then deletes the sign-in and the saved events from this PC. Your Google account isn't changed.
+
+The sign-in is stored in `%APPDATA%\Notch\gcal.token`, encrypted by Windows so only your Windows
+user can read it. The events are kept in `calendar.json` next to it.
+
 ## Tray menu
 
 Right-click the tray icon for: Open, Hide / Show pill, **Theme** (Dark, Light or Match Windows),
@@ -185,6 +210,7 @@ Most people never need this. The tray menu covers the look; everything else live
 | `device_banner` | `true` | Bluetooth connect, disconnect and low-battery cards |
 | `shelf_hours` | `24` | How long files stay on the shelf (`0` = until removed) |
 | `visualizer` | `true` | The moving bars for music |
+| `heads_up_min` | `10` | Minutes before a calendar event that the pill shows its dot and peek: `0`, `5`, `10` or `15` (`0` = off) |
 | `theme` | `"dark"` | `dark`, `light` or `system` |
 | `accent` | `"classic"` | `classic`, `sky`, `amber`, `mint`, `violet` or `rose` |
 | `text_size` | `"medium"` | `small`, `medium` or `large` |
@@ -195,8 +221,10 @@ Hotkeys are written like `Win+Alt+N` or `Ctrl+Alt+F9`.
 
 ## Your data
 
-Everything stays on your PC in `%APPDATA%\Notch`: your notes, clipboard history, shelf and
-settings. Nothing is sent anywhere. To start fresh, quit Notch and delete that folder.
+Everything stays on your PC in `%APPDATA%\Notch`: your notes, clipboard history, shelf, settings
+and, if you connect it, your calendar sign-in and events. Notch talks to Google only while Google
+Calendar is connected, and only to sign in and read your events; the rest never leaves your PC.
+To start fresh, quit Notch and delete that folder.
 
 ## Build from source
 
@@ -205,6 +233,17 @@ You need Rust 1.85 or newer (MSVC toolchain) and the Visual Studio C++ Build Too
 ```
 cargo test
 cargo build --release      # creates target\release\notch.exe
+```
+
+The Calendar tab needs a Google sign-in client. The client ID is in `src/oauth.rs`; the matching
+client secret is read from the `NOTCH_GOOGLE_SECRET` environment variable when you build, and is
+not in the repository. Without it everything else builds and works, and **Connect Google
+Calendar** reports an error. To use your own client, make a "Desktop app" OAuth client in the
+Google Cloud console, enable the Google Calendar API, and change `CLIENT_ID`.
+
+```
+$env:NOTCH_GOOGLE_SECRET = "your-client-secret"
+cargo build --release
 ```
 
 Set `NOTCH_LOG=1` before starting Notch to write a debug log to `%TEMP%\notch.log`.

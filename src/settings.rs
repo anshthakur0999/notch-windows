@@ -135,6 +135,9 @@ pub struct Settings {
     /// The bars on the Media tab and the pill move with the music. Off, nothing is ever sampled
     /// (the "Bars" switch on the Media tab).
     pub visualizer: bool,
+    /// Minutes before an event that the pill shows a dot and a short peek (0 = never): 0, 5, 10 or
+    /// 15 (the account page of the Calendar tab).
+    pub heads_up_min: u32,
 }
 
 impl Default for Settings {
@@ -159,6 +162,7 @@ impl Default for Settings {
             monitor: String::new(),
             shelf_hours: 24,
             visualizer: true,
+            heads_up_min: 10,
         }
     }
 }
@@ -175,6 +179,9 @@ impl Settings {
         s.max_image_mb = s.max_image_mb.clamp(10, 10_000);
         s.copy_peek_ms = s.copy_peek_ms.clamp(500, 10_000);
         s.monitor = s.monitor.trim().to_string();
+        if ![0, 5, 10, 15].contains(&s.heads_up_min) {
+            s.heads_up_min = 10; // the setting offers only these
+        }
         s
     }
 
@@ -292,6 +299,7 @@ mod tests {
         assert_eq!(s.copy_peek_ms, 500); // clamped up
         assert!(s.copy_peek); // default
         assert!(s.visualizer, "a settings.json from before the visualizer existed keeps it on");
+        assert_eq!(s.heads_up_min, 10, "and one from before the calendar gets the default heads-up");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

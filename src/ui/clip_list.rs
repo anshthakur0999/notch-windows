@@ -131,6 +131,11 @@ pub fn draw(r: &mut Renderer, v: &View, alpha: f32) {
         draw_row(r, v, k, idx, rect, alpha);
     }
     r.pop_clip();
+
+    let cy = p.t + FOOTER_CY;
+    pill::hline(r, p.t + FOOTER_SEP, alpha);
+    r.text("History stays on this PC", F::Hint, RectF { l: p.l + 20.0, t: cy - 9.0, r: btn_pin().l - 8.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
+    pill::footer_keys(r, v, cy, alpha);
 }
 
 fn draw_search(r: &Renderer, v: &View, alpha: f32) {

@@ -53,6 +53,11 @@ pub enum F {
     Icon24,
     /// The track title on the Media tab (left-aligned, unlike `Head`).
     Big,
+    /// The calendar's headings: left-aligned ("Today", the account title) and centred (a screen's title).
+    Lead,
+    LeadC,
+    /// The small print of a banner (left-aligned).
+    Small,
 }
 
 pub struct Fonts {
@@ -865,6 +870,9 @@ fn make_fonts(dw: &IDWriteFactory, k: f32) -> Result<Fonts> {
         make_format(dw, ui, 22.0, sb, true)?,       // Head
         make_format(dw, icons, 24.0, n, true)?,     // Icon24
         make_format(dw, ui, 21.0, sb, false)?,      // Big
+        make_format(dw, ui, 16.0, sb, false)?,      // Lead
+        make_format(dw, ui, 17.0, sb, true)?,       // LeadC
+        make_format(dw, ui, 11.0, n, false)?,       // Small
     ];
     Ok(Fonts { v })
 }

@@ -252,7 +252,7 @@ pub fn draw(r: &Renderer, v: &View, alpha: f32) {
         color(pal.muted, alpha),
     );
 
-    pill::collapse_hint(r, cy, alpha);
+    pill::footer_keys(r, v, cy, alpha);
 }
 
 #[cfg(test)]
