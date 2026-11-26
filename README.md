@@ -149,6 +149,9 @@ add or delete anything.
 * **Connect Google Calendar** opens your normal browser, where you sign in with Google and allow
   view-only access. Notch never sees your password. It waits up to 5 minutes for the answer, and
   **Cancel** stops it. While you're in the browser the closed pill says **Waiting for Google**.
+* Notch's sign-in hasn't been through Google's app verification yet, so Google may show an
+  "unverified app" warning, or only let in accounts the author has added as testers. The other
+  tools don't need it.
 * The list shows each event's time, length and place or call service. The event that's running is
   highlighted with a progress bar. **Join** opens its Google Meet, Zoom or Teams link.
 * The list reads your **primary** calendar on open, then every 15 minutes, and **↻** reads it now.
