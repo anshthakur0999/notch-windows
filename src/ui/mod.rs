@@ -153,9 +153,21 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 7] = [Tab::Notes, Tab::Clipboard, Tab::Timer, Tab::Shelf, Tab::Media, Tab::Devices, Tab::Calendar];
 
+    /// Calendar is only in builds made with the Google secret (the owner's own); public releases
+    /// are built without it and have no Calendar tab.
+    pub fn shown(self) -> bool {
+        self != Tab::Calendar || crate::oauth::CLIENT_SECRET.is_some()
+    }
+
     /// The tab after this one (the Tab key).
     pub fn next(self) -> Tab {
-        Tab::ALL[(self as usize + 1) % Tab::ALL.len()]
+        let mut t = self;
+        loop {
+            t = Tab::ALL[(t as usize + 1) % Tab::ALL.len()];
+            if t.shown() {
+                return t;
+            }
+        }
     }
 }
 
@@ -319,7 +331,10 @@ pub fn header(open: Tab, timer_on: bool) -> Header {
     const GAP: f32 = 2.0;
     let mut x = 9.3;
     let seg = Tab::ALL.map(|t| {
-        let w = if t == open || (t == Tab::Timer && timer_on) { labelled(t) } else { ICON_ONLY };
+        if !t.shown() {
+            return at(x, 9.3, 0.0, 37.4); // zero width: takes no room and is never hit
+        }
+        let w =if t == open || (t == Tab::Timer && timer_on) { labelled(t) } else { ICON_ONLY };
         let r = at(x, 9.3, w, 37.4);
         x += w + GAP;
         r

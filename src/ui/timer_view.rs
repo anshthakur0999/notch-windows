@@ -656,13 +656,16 @@ mod tests {
     #[test]
     fn the_header_has_room_for_seven_tabs_and_the_collapse_button() {
         let expect = [Hit::TabNotes, Hit::TabClip, Hit::TabTimer, Hit::TabShelf, Hit::TabMedia, Hit::TabDevices, Hit::TabCalendar];
-        for open in Tab::ALL {
+        for open in Tab::ALL.into_iter().filter(|t| t.shown()) {
+            assert!(open.next().shown() && open.next() != open, "{open:?}: the Tab key skips a hidden Calendar");
             for timer_on in [false, true] {
                 let h = header(open, timer_on);
-                assert!(h.seg.windows(2).all(|w| w[0].r < w[1].l), "{open:?}: tabs do not touch");
-                assert!(h.seg[6].r <= h.bg.r && h.bg.r < btn_collapse().l, "{open:?}: the track ends before the collapse button");
-                assert!(h.seg.iter().all(|s| s.w() >= 35.9), "{open:?}: even an icon-only tab is wide enough to hit");
-                for (i, t) in Tab::ALL.into_iter().enumerate() {
+                // a build without Calendar has a zero-width slot for it, left out here
+                let seg: Vec<_> = Tab::ALL.iter().filter(|t| t.shown()).map(|&t| h.of(t)).collect();
+                assert!(seg.windows(2).all(|w| w[0].r < w[1].l), "{open:?}: tabs do not touch");
+                assert!(seg[seg.len() - 1].r <= h.bg.r && h.bg.r < btn_collapse().l, "{open:?}: the track ends before the collapse button");
+                assert!(seg.iter().all(|s| s.w() >= 35.9), "{open:?}: even an icon-only tab is wide enough to hit");
+                for (i, t) in Tab::ALL.into_iter().enumerate().filter(|(_, t)| t.shown()) {
                     let c = h.of(t);
                     assert_eq!(hit_test_tab(open, timer_on, c.cx(), c.cy()), expect[i], "{open:?} timer_on={timer_on} {t:?}");
                 }

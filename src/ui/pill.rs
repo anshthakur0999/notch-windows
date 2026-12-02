@@ -269,6 +269,9 @@ fn draw_header(r: &Renderer, v: &View, alpha: f32) {
         ("Calendar", Some('\u{E787}'), Tab::Calendar, Hit::TabCalendar, pal.cal),
     ];
     for (label, glyph, tab, hit, accent) in tabs {
+        if !tab.shown() {
+            continue;
+        }
         let rect = hd.of(tab);
         let active = v.tab == tab;
         if active {
