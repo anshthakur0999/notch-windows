@@ -275,6 +275,12 @@ pub struct App {
     /// the active (or renamed) tab into view first.
     tab_scroll: Cell<f32>,
     reveal_tab: Cell<bool>,
+    /// Where the wheel wants the tab row; `tick` eases `tab_scroll` toward it.
+    tab_target: Cell<f32>,
+    /// The running animation is only that easing (no resize), so `on_settled` must not run after it.
+    tab_scroll_only: Cell<bool>,
+    /// Last horizontal wheel event: a touchpad adds stray vertical ones (notably as the fingers lift).
+    last_hwheel: Cell<Option<Instant>>,
     /// When a tab was last closed by click (see `close_tab`).
     last_close: Cell<Option<Instant>>,
     /// Index of the note tab being renamed inline.
@@ -403,6 +409,9 @@ impl App {
             list: RefCell::new(None),
             tabs: RefCell::new(None),
             tab_scroll: Cell::new(0.0),
+            tab_target: Cell::new(0.0),
+            tab_scroll_only: Cell::new(false),
+            last_hwheel: Cell::new(None),
             reveal_tab: Cell::new(true),
             last_close: Cell::new(None),
             renaming: Cell::new(None),
@@ -574,6 +583,7 @@ impl App {
             if (s - t.scroll).abs() > 0.01 {
                 t = notes_view::layout(r, &names, renaming, quick, s);
             }
+            self.tab_target.set(t.scroll); // a reveal jumps; do not ease back to the old spot
         }
         self.tab_scroll.set(t.scroll);
         t
@@ -595,16 +605,35 @@ impl App {
         }
         self.ensure_tabs();
         let max = self.tabs.borrow().as_ref().map(|t| t.max_scroll).unwrap_or(0.0);
-        let now = self.tab_scroll.get();
+        let now = self.tab_target.get().clamp(0.0, max);
         let next = (now + dx).clamp(0.0, max);
         if (next - now).abs() < 0.01 {
             return;
         }
+        self.tab_target.set(next);
+        if !self.animating.get() {
+            self.start_anim();
+            self.tab_scroll_only.set(true);
+        }
+    }
+
+    /// One frame of easing the tab row toward `tab_target`; true while it is still moving.
+    fn step_tab_scroll(&self, dt: f32) -> bool {
+        self.ensure_tabs();
+        let max = self.tabs.borrow().as_ref().map(|t| t.max_scroll).unwrap_or(0.0);
+        let target = self.tab_target.get().clamp(0.0, max); // the row may have shrunk meanwhile
+        self.tab_target.set(target);
+        let now = self.tab_scroll.get();
+        let gap = target - now;
+        if gap.abs() < 0.01 {
+            return false;
+        }
+        let next = if gap.abs() < 0.5 { target } else { now + gap * (1.0 - (-dt * 18.0).exp()) };
         self.tab_scroll.set(next);
         self.relayout_tabs(false);
         let (x, y) = self.mouse.get();
         self.hover.set(self.hit_at(x, y)); // a different tab may now be under the pointer
-        self.invalidate();
+        true
     }
 
     // ------------------------------------------------------------ animation
@@ -614,6 +643,7 @@ impl App {
             self.last_frame.set(Instant::now());
             self.animating.set(true);
         }
+        self.tab_scroll_only.set(false);
     }
 
     fn set_targets(&self, w: f32, h: f32) {
@@ -654,7 +684,8 @@ impl App {
         h.step_with(dt, freq, zeta);
         // a fade the springs do not drive (the peek's text going out) also keeps the loop alive
         let fading = self.tab_at.get().is_some_and(|at| now.duration_since(at).as_secs_f32() < TAB_FADE);
-        let done = w.settled() && h.settled() && !fading && !self.peek.borrow().as_ref().is_some_and(|p| p.busy(now));
+        let scrolling = self.step_tab_scroll(dt);
+        let done = w.settled() && h.settled() && !fading && !scrolling && !self.peek.borrow().as_ref().is_some_and(|p| p.busy(now));
         if done {
             w.snap();
             h.snap();
@@ -681,7 +712,9 @@ impl App {
 
         if done {
             self.animating.set(false);
-            self.on_settled();
+            if !self.tab_scroll_only.replace(false) {
+                self.on_settled();
+            }
         }
     }
 
@@ -2629,12 +2662,16 @@ impl App {
     /// Horizontal wheel / touchpad swipe (`WM_MOUSEHWHEEL`): moves the note tabs (right = further right).
     pub fn on_hwheel(&self, delta: i16) {
         if self.expanded() && self.tab.get() == Tab::Notes {
+            self.last_hwheel.set(Some(Instant::now()));
             self.scroll_tabs(delta as f32 / 120.0 * 72.0);
         }
     }
 
     pub fn on_wheel(&self, delta: i16) {
         if self.expanded() && self.tab.get() == Tab::Notes {
+            if self.last_hwheel.get().is_some_and(|t| t.elapsed().as_millis() < 300) {
+                return; // vertical noise from a horizontal touchpad swipe would shake the row back
+            }
             // the notepad's own text scrolls itself; over the pill's chrome the wheel moves the
             // note tabs (wheel down = further right)
             self.scroll_tabs(-(delta as f32) / 120.0 * 72.0);
