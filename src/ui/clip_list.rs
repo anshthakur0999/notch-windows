@@ -1,16 +1,25 @@
 //! Clipboard tab: search field, PINNED / RECENT sections and typed rows, with a "Capture paused"
-//! note in the header while capture is off. It is driven with the mouse or trackpad (click to
-//! paste, hover for pin and delete); only typing in the search box uses the keyboard.
+//! note in the header while capture is off. Image rows carry an eye button: hovering it shows a
+//! bigger preview card beside it, clicking it opens the image. Mouse: click to paste, hover for
+//! pin and delete. Keyboard: typing searches, arrows move, Enter pastes.
 
 use super::*;
-use crate::render::{F, Renderer, color};
+use crate::render::{F, Renderer, color, mix};
 use crate::store::{Kind, Sub, ago};
 
-pub const ROW_H: f32 = 48.0;
+pub const ROW_H: f32 = 52.0;
 pub const HDR_H: f32 = 21.0;
 /// Distances from a row's right edge where the hover buttons start.
 const PIN_ZONE: f32 = 64.0;
 const DEL_ZONE: f32 = 38.0;
+/// Image rows: the eye button's zone at the right end; pin and delete move left of it.
+const EYE_ZONE: f32 = 48.0;
+const EYE_R: f32 = 18.0;
+/// The preview card: its picture at most this big, its inner padding, and its caption strip.
+const CARD_IMG_W: f32 = 218.0;
+const CARD_IMG_H: f32 = 200.0;
+const CARD_PAD: f32 = 7.0;
+const CARD_CAP: f32 = 30.0;
 
 /// Which entries are visible (after search) and where each sits in list space.
 #[derive(Default)]
@@ -18,6 +27,8 @@ pub struct ListLayout {
     pub headers: Vec<(f32, &'static str)>,
     /// (index into the store's items, top y in list space)
     pub rows: Vec<(usize, f32)>,
+    /// Per row: an image (it has the eye button).
+    pub image: Vec<bool>,
     pub height: f32,
 }
 
@@ -48,6 +59,7 @@ pub fn build(items: &[ClipItem], query: &str) -> ListLayout {
                 first = false;
             }
             l.rows.push((i, y));
+            l.image.push(it.kind == Kind::Image);
             y += ROW_H;
         }
     }
@@ -89,6 +101,11 @@ pub fn hit(x: f32, y: f32, scroll: f32, l: &ListLayout) -> Option<Hit> {
     for (k, &(_, ry)) in l.rows.iter().enumerate() {
         let rr = row_rect(ry, scroll);
         if rr.contains(x, y) {
+            let image = l.image.get(k).copied().unwrap_or(false);
+            if image && x >= rr.r - EYE_ZONE {
+                return Some(Hit::RowEye(k));
+            }
+            let x = if image { x + EYE_ZONE } else { x };
             return Some(if x >= rr.r - DEL_ZONE {
                 Hit::RowDel(k)
             } else if x >= rr.r - PIN_ZONE {
@@ -131,11 +148,87 @@ pub fn draw(r: &mut Renderer, v: &View, alpha: f32) {
         draw_row(r, v, k, idx, rect, alpha);
     }
     r.pop_clip();
+    if let Some(k) = v.preview {
+        draw_preview(r, v, k, alpha);
+    }
 
     let cy = p.t + FOOTER_CY;
     pill::hline(r, p.t + FOOTER_SEP, alpha);
-    r.text("History stays on this PC", F::Hint, RectF { l: p.l + 20.0, t: cy - 9.0, r: btn_pin().l - 8.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
+    // key hints left of the "keep open" pin; when they don't fit (large text) the first ones give way
+    let hints = [("\u{2191} \u{2193}", "move"), ("Enter", "paste")];
+    let width = |h: &[(&str, &str)]| h.iter().map(|(k, l)| pill::keycap_width(r, k) + 5.0 + r.text_w(F::Hint, l) + 12.0).sum::<f32>();
+    let room = btn_pin().l - 4.0 - (p.l + 20.0);
+    let first = (0..hints.len()).find(|&i| width(&hints[i..]) <= room).unwrap_or(hints.len());
+    let mut x = p.l + 20.0;
+    for (key, label) in &hints[first..] {
+        x = pill::keycap(r, key, x, cy, alpha) + 5.0;
+        let w = r.text_w(F::Hint, label);
+        r.text(label, F::Hint, RectF { l: x, t: cy - 9.0, r: x + w + 4.0, b: cy + 9.0 }.d2d(), color(r.pal.muted, alpha));
+        x += w + 12.0;
+    }
     pill::footer_keys(r, v, cy, alpha);
+}
+
+/// Where the preview card for row `k` sits (window space), and the y its arrow points at, or
+/// `None` when the row is scrolled out of view or not an image.
+fn preview_rect<'a>(v: &View<'a>, k: usize) -> Option<(RectF, f32, &'a ClipItem)> {
+    let &(idx, y) = v.list.rows.get(k)?;
+    let item = &v.items[idx];
+    if item.kind != Kind::Image {
+        return None;
+    }
+    let row = row_rect(y, v.scroll);
+    let vp = list_viewport();
+    let cy = row.cy();
+    if cy < vp.t || cy > vp.b {
+        return None;
+    }
+    // the picture keeps its shape: as wide as allowed, unless that makes it too tall
+    let ar = if item.width > 0 && item.height > 0 { item.width as f32 / item.height as f32 } else { 1.5 };
+    let (iw, ih) = if CARD_IMG_W / ar <= CARD_IMG_H { (CARD_IMG_W, CARD_IMG_W / ar) } else { (CARD_IMG_H * ar, CARD_IMG_H) };
+    let w = iw.max(190.0) + 2.0 * CARD_PAD; // room for the size and "Click to open" under a tall picture
+    let h = ih + CARD_PAD + CARD_CAP;
+    let right = row.r - 2.0 * EYE_R - 12.0;
+    // centred on the row, kept between the search box and the footer
+    let top = (cy - h / 2.0).clamp(search_rect().b + 4.0, (exp().t + FOOTER_SEP - 4.0 - h).max(search_rect().b + 4.0));
+    Some((RectF { l: right - w, t: top, r: right, b: top + h }, cy, item))
+}
+
+fn draw_preview(r: &mut Renderer, v: &View, k: usize, alpha: f32) {
+    let Some((card, cy, item)) = preview_rect(v, k) else { return };
+    let pal = r.pal;
+    let bg = mix(pal.body, pal.wash, 0.07);
+    let edge = color(pal.wash, 0.12 * alpha);
+    // the arrow towards the eye button, drawn first so the card's edge covers its base
+    let (ax, ay) = (card.r + 7.0, cy.clamp(card.t + 16.0, card.b - 16.0));
+    r.fill_tri((card.r - 2.0, ay - 8.0), (ax, ay), (card.r - 2.0, ay + 8.0), color(bg, alpha));
+    r.line(card.r, ay - 7.5, ax, ay, edge, 1.0);
+    r.line(ax, ay, card.r, ay + 7.5, edge, 1.0);
+    r.fill_rrect(card.d2d(), 11.0, color(bg, alpha));
+    r.stroke_rrect(card.inset(0.5).d2d(), 10.5, edge, 1.0);
+    r.fill_rect(RectF { l: card.r - 1.0, t: ay - 7.0, r: card.r + 0.5, b: ay + 7.0 }.d2d(), color(bg, alpha));
+
+    let area = RectF { l: card.l + CARD_PAD, t: card.t + CARD_PAD, r: card.r - CARD_PAD, b: card.b - CARD_CAP };
+    let ar = if item.width > 0 && item.height > 0 { item.width as f32 / item.height as f32 } else { 1.5 };
+    let iw = area.w().min(area.h() * ar);
+    let ih = iw / ar;
+    let dest = RectF { l: area.cx() - iw / 2.0, t: area.t, r: area.cx() + iw / 2.0, b: area.t + ih };
+    let (px_w, px_h) = (dest.w(), dest.h());
+    let bmp = r.preview(item.id, &v.store.image_path(item.id), px_w, px_h).or_else(|| r.thumb(item.id, &v.store.thumb_path(item.id)));
+    match bmp {
+        Some(b) => r.fill_rrect_cover(&b, dest.d2d(), 7.0, alpha),
+        None => {
+            r.fill_rrect(dest.d2d(), 7.0, color(pal.tile, alpha));
+            r.glyph('\u{E91B}', F::Icon16, dest.cx(), dest.cy(), color(pal.muted, alpha));
+        }
+    }
+
+    let ccy = card.b - CARD_CAP / 2.0;
+    let dims = format!("{} \u{00D7} {}", item.width, item.height);
+    r.text(&dims, F::Hint, RectF { l: card.l + CARD_PAD + 3.0, t: ccy - 9.0, r: card.r - 80.0, b: ccy + 9.0 }.d2d(), color(pal.muted, alpha));
+    let lw = r.text_w(F::Hint, "Click to open");
+    let ll = card.r - CARD_PAD - 3.0 - lw;
+    r.text("Click to open", F::Hint, RectF { l: ll, t: ccy - 9.0, r: ll + lw + 4.0, b: ccy + 9.0 }.d2d(), color(pal.subtle, alpha));
 }
 
 fn draw_search(r: &Renderer, v: &View, alpha: f32) {
@@ -162,7 +255,10 @@ fn draw_search(r: &Renderer, v: &View, alpha: f32) {
 fn draw_row(r: &mut Renderer, v: &View, k: usize, idx: usize, rect: RectF, alpha: f32) {
     let item = &v.items[idx];
     let selected = v.sel == Some(k);
-    let hovered = matches!(v.hover, Hit::Row(j) | Hit::RowPin(j) | Hit::RowDel(j) if j == k);
+    let hovered = matches!(v.hover, Hit::Row(j) | Hit::RowPin(j) | Hit::RowDel(j) | Hit::RowEye(j) if j == k);
+    let image = item.kind == Kind::Image;
+    // image rows keep the eye button at the right end; pin and delete sit left of it
+    let shift = if image { EYE_ZONE } else { 0.0 };
     let cy = rect.cy();
     let pal = r.pal;
 
@@ -175,26 +271,13 @@ fn draw_row(r: &mut Renderer, v: &View, k: usize, idx: usize, rect: RectF, alpha
     let text_l;
     match item.kind {
         Kind::Image => {
-            let bx = RectF { l: rect.l + 10.0, t: cy - 17.0, r: rect.l + 57.6, b: cy + 17.0 };
-            r.fill_rrect(bx.d2d(), 7.0, color(pal.tile, alpha));
+            let bx = RectF { l: rect.l + 10.0, t: cy - 20.0, r: rect.l + 64.0, b: cy + 20.0 };
             match r.thumb(item.id, &v.store.thumb_path(item.id)) {
-                Some(bmp) => {
-                    let ar = if item.height > 0 { item.width as f32 / item.height as f32 } else { 1.0 };
-                    let inner = bx.inset(1.0);
-                    let (dw, dh) = if ar > inner.w() / inner.h() {
-                        (inner.w(), inner.w() / ar)
-                    } else {
-                        (inner.h() * ar, inner.h())
-                    };
-                    let dest = RectF {
-                        l: inner.cx() - dw / 2.0,
-                        t: inner.cy() - dh / 2.0,
-                        r: inner.cx() + dw / 2.0,
-                        b: inner.cy() + dh / 2.0,
-                    };
-                    r.draw_bitmap(&bmp, dest.d2d(), alpha);
+                Some(bmp) => r.fill_rrect_cover(&bmp, bx.d2d(), 6.0, alpha),
+                None => {
+                    r.fill_rrect(bx.d2d(), 6.0, color(pal.tile, alpha));
+                    r.glyph('\u{E91B}', F::Icon16, bx.cx(), bx.cy(), color(pal.muted, alpha));
                 }
-                None => r.glyph('\u{E91B}', F::Icon16, bx.cx(), bx.cy(), color(pal.muted, alpha)),
             }
             text_l = bx.r + 10.3;
         }
@@ -219,6 +302,7 @@ fn draw_row(r: &mut Renderer, v: &View, k: usize, idx: usize, rect: RectF, alpha
 
     // ---- title + subtitle ----
     let right_limit = rect.r
+        - shift
         - if hovered {
             PIN_ZONE + 4.0
         } else if item.pinned {
@@ -235,20 +319,37 @@ fn draw_row(r: &mut Renderer, v: &View, k: usize, idx: usize, rect: RectF, alpha
     let title_r = RectF { l: text_l, t: cy + 0.5 - line_h, r: right_limit.max(text_l + 10.0), b: cy + 0.5 };
     r.text(title, font, title_r.d2d(), color(pal.text, alpha));
 
-    let label = item.sub.label(item.kind);
-    let subtitle = if item.pinned { label.to_string() } else { format!("{label} \u{00B7} {}", ago(v.now, item.ts)) };
+    let label = match item.kind {
+        Kind::Image => format!("{} \u{00D7} {}", item.width, item.height),
+        Kind::Text => item.sub.label(item.kind).to_string(),
+    };
+    let subtitle = if item.pinned { label } else { format!("{label} \u{00B7} {}", ago(v.now, item.ts)) };
     let sub_r = RectF { l: text_l, t: cy - 0.5, r: title_r.r, b: cy - 0.5 + line_h };
     r.text(&subtitle, F::RowSub, sub_r.d2d(), color(pal.subtle, alpha));
 
     // ---- trailing controls ----
+    if image {
+        let on = v.hover == Hit::RowEye(k);
+        let ex = rect.r - EYE_ZONE / 2.0 - 1.0;
+        r.fill_circle(ex, cy, EYE_R, color(pal.wash, if on { 0.14 } else { 0.07 } * alpha));
+        // an eye outline: two lids (arcs of one circle size) and a pupil; the icon font's eye has no lower lid
+        let ec = color(if on { pal.text } else { pal.text2 }, alpha);
+        let (half, sag) = (7.5f32, 4.5f32);
+        let rad = (half * half + sag * sag) / (2.0 * sag);
+        let span = (half / rad).asin().to_degrees();
+        r.arc_from(ex, cy + rad - sag, rad, 1.4, ec, -span, 2.0 * span);
+        r.arc_from(ex, cy - rad + sag, rad, 1.4, ec, 180.0 - span, 2.0 * span);
+        r.ring(ex, cy, 2.6, 1.4, ec);
+    }
+    let rx = rect.r - shift;
     if hovered {
         let pin_hover = v.hover == Hit::RowPin(k);
         let pin_c = if item.pinned { pal.pin } else if pin_hover { pal.text } else { pal.subtle };
-        r.pin(rect.r - 51.0, cy, 14.0, color(pin_c, alpha), item.pinned);
+        r.pin(rx - 51.0, cy, 14.0, color(pin_c, alpha), item.pinned);
         let del_c = if v.hover == Hit::RowDel(k) { pal.danger } else { pal.subtle };
-        r.glyph('\u{E711}', F::Icon12, rect.r - 21.0, cy, color(del_c, alpha));
+        r.glyph('\u{E711}', F::Icon12, rx - 21.0, cy, color(del_c, alpha));
     } else if item.pinned {
-        r.pin(rect.r - 18.0, cy, 14.0, color(pal.pin, alpha), true);
+        r.pin(rx - 18.0, cy, 14.0, color(pal.pin, alpha), true);
     }
 }
 
@@ -358,5 +459,16 @@ mod tests {
         assert_eq!(hit(rr.r - 50.0, cy, 0.0, &l), Some(Hit::RowPin(0)));
         assert_eq!(hit(rr.r - 10.0, cy, 0.0, &l), Some(Hit::RowDel(0)));
         assert_eq!(hit(rr.l + 30.0, rr.b + 40.0, 0.0, &l), None);
+    }
+
+    #[test]
+    fn image_rows_put_the_eye_last_and_shift_pin_and_delete() {
+        let l = build(&[image(1)], "");
+        let rr = row_rect(l.rows[0].1, 0.0);
+        let cy = rr.cy();
+        assert_eq!(hit(rr.r - 10.0, cy, 0.0, &l), Some(Hit::RowEye(0)));
+        assert_eq!(hit(rr.r - EYE_ZONE - 10.0, cy, 0.0, &l), Some(Hit::RowDel(0)));
+        assert_eq!(hit(rr.r - EYE_ZONE - 50.0, cy, 0.0, &l), Some(Hit::RowPin(0)));
+        assert_eq!(hit(rr.l + 30.0, cy, 0.0, &l), Some(Hit::Row(0)));
     }
 }

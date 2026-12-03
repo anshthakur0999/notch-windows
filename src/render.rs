@@ -83,6 +83,9 @@ pub struct Renderer {
     wic: Option<IWICImagingFactory>,
     /// Decoded thumbnails, only kept while the pill is open.
     pub thumbs: HashMap<u64, ID2D1Bitmap1>,
+    /// The clipboard preview card's picture (by entry id), decoded at card size; `None` inside
+    /// when decoding failed, so it is not retried every frame.
+    pub big: Option<(u64, Option<ID2D1Bitmap1>)>,
     /// Previews of the shelf's files by path (`true`: a file icon, not a thumbnail), and the paths
     /// already asked for. Only kept while the pill is open.
     pub shelf_tex: HashMap<String, (ID2D1Bitmap1, bool)>,
@@ -235,6 +238,7 @@ impl Renderer {
                 widths: RefCell::new(HashMap::new()),
                 wic: None,
                 thumbs: HashMap::new(),
+                big: None,
                 shelf_tex: HashMap::new(),
                 shelf_asked: HashSet::new(),
                 media_art: None,
@@ -288,6 +292,7 @@ impl Renderer {
             self.dpi = dpi;
             self.dc.SetDpi(dpi, dpi);
             self.thumbs.clear();
+            self.big = None;
             self.attach_target()
         }
     }
@@ -607,6 +612,22 @@ impl Renderer {
         self.line(cx, cy - h, cx + half, cy + h, c, 1.6);
     }
 
+    /// A filled triangle.
+    pub fn fill_tri(&self, a: (f32, f32), b: (f32, f32), c: (f32, f32), col: D2D1_COLOR_F) {
+        unsafe {
+            let Ok(geom) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(sink) = geom.Open() else { return };
+            sink.BeginFigure(Vector2 { X: a.0, Y: a.1 }, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(Vector2 { X: b.0, Y: b.1 });
+            sink.AddLine(Vector2 { X: c.0, Y: c.1 });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_ok() {
+                self.brush.SetColor(&col);
+                self.dc.FillGeometry(&geom, &self.brush, None);
+            }
+        }
+    }
+
     pub fn push_clip(&self, r: D2D_RECT_F) {
         unsafe { self.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) }
     }
@@ -693,6 +714,39 @@ impl Renderer {
         Some(bmp)
     }
 
+    /// The full image at `path`, scaled down to cover `w` x `h` DIPs at this DPI (never up), cached
+    /// for one entry at a time.
+    pub fn preview(&mut self, id: u64, path: &Path, w: f32, h: f32) -> Option<ID2D1Bitmap1> {
+        if let Some((cached, b)) = &self.big {
+            if *cached == id {
+                return b.clone();
+            }
+        }
+        let b = self.load_scaled(path, w * self.dpi / 96.0, h * self.dpi / 96.0).ok();
+        self.big = Some((id, b.clone()));
+        b
+    }
+
+    fn load_scaled(&mut self, path: &Path, max_w: f32, max_h: f32) -> Result<ID2D1Bitmap1> {
+        unsafe {
+            if self.wic.is_none() {
+                self.wic = Some(CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?);
+            }
+            let wic = self.wic.as_ref().unwrap();
+            let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+            let frame = decoder.GetFrame(0)?;
+            let (mut w, mut h) = (0u32, 0u32);
+            frame.GetSize(&mut w, &mut h)?;
+            let k = (max_w / w.max(1) as f32).max(max_h / h.max(1) as f32).min(1.0);
+            let (tw, th) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+            let scaler = wic.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)?;
+            let conv = wic.CreateFormatConverter()?;
+            conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+            self.dc.CreateBitmapFromWicBitmap(&conv, None)
+        }
+    }
+
     fn load_bitmap(&mut self, path: &Path) -> Result<ID2D1Bitmap1> {
         unsafe {
             if self.wic.is_none() {
@@ -757,6 +811,7 @@ impl Renderer {
     /// Drops GPU thumbnails and the WIC factory so a closed pill holds no extra memory.
     pub fn release_transient(&mut self) {
         self.thumbs.clear();
+        self.big = None;
         self.shelf_tex.clear();
         self.shelf_asked.clear();
         self.wic = None;

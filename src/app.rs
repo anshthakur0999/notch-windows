@@ -2015,6 +2015,10 @@ impl App {
                 tab_fade: self.tab_at.get().map_or(1.0, |at| (at.elapsed().as_secs_f32() / TAB_FADE).min(1.0)),
                 hover: self.hover.get(),
                 sel: self.sel.get(),
+                preview: match self.hover.get() {
+                    Hit::RowEye(k) => Some(k),
+                    _ => None,
+                },
                 scroll: self.scroll.get(),
                 items: store.items(),
                 store: &store,
@@ -2483,7 +2487,7 @@ impl App {
         let hit = self.hit_at(x, y);
         if hit != self.hover.get() {
             self.hover.set(hit);
-            if let Hit::Row(k) | Hit::RowPin(k) | Hit::RowDel(k) = hit {
+            if let Hit::Row(k) | Hit::RowPin(k) | Hit::RowDel(k) | Hit::RowEye(k) = hit {
                 self.sel.set(Some(k));
             }
             self.invalidate();
@@ -2609,6 +2613,7 @@ impl App {
             Hit::Row(k) => self.activate_row(k, shift),
             Hit::RowPin(k) => self.toggle_pin_row(k),
             Hit::RowDel(k) => self.delete_row(k),
+            Hit::RowEye(k) => self.open_image(k),
             _ => {}
         }
     }
@@ -2717,7 +2722,7 @@ impl App {
         let (x, y) = self.mouse.get();
         let hit = self.hit_at(x, y);
         self.hover.set(hit);
-        if let Hit::Row(k) | Hit::RowPin(k) | Hit::RowDel(k) = hit {
+        if let Hit::Row(k) | Hit::RowPin(k) | Hit::RowDel(k) | Hit::RowEye(k) = hit {
             self.sel.set(Some(k));
         }
         self.invalidate();
@@ -2745,7 +2750,7 @@ impl App {
             return;
         }
         self.hover.set(hit);
-        if let Hit::Row(k) | Hit::RowPin(k) | Hit::RowDel(k) = hit {
+        if let Hit::Row(k) | Hit::RowPin(k) | Hit::RowDel(k) | Hit::RowEye(k) = hit {
             self.sel.set(Some(k));
         }
         if crate::log_enabled() {
@@ -2788,9 +2793,10 @@ impl App {
         }
     }
 
-    /// Keys the pill itself handles: Esc, Tab, Enter on the timer's form and Del on the shelf. (The clipboard list
-    /// is driven with the mouse or trackpad; typing goes to a text box through `on_char`.)
+    /// Keys the pill itself handles: Esc, Tab, arrows and Enter on the clipboard list, Enter on the timer's form
+    /// and Del on the shelf. (Typing goes to a text box through `on_char`.)
     fn on_key(&self, vk: u32) {
+        let clip = self.expanded() && self.tab.get() == Tab::Clipboard;
         match VIRTUAL_KEY(vk as u16) {
             VK_ESCAPE => {
                 if self.tab.get() == Tab::Clipboard && !self.query.borrow().is_empty() {
@@ -2806,6 +2812,28 @@ impl App {
             }
             VK_TAB => {
                 self.set_tab(self.tab.get().next());
+            }
+            VK_UP | VK_DOWN if clip => {
+                let n = self.row_count();
+                if n == 0 {
+                    return;
+                }
+                let down = VIRTUAL_KEY(vk as u16) == VK_DOWN;
+                let k = match self.sel.get() {
+                    None => if down { 0 } else { n - 1 },
+                    Some(k) if down => (k + 1).min(n - 1),
+                    Some(k) => k.saturating_sub(1),
+                };
+                self.sel.set(Some(k));
+                self.hover.set(Hit::None);
+                let scroll = self.list.borrow().as_ref().map_or(0.0, |l| clip_list::scroll_to_row(l, k, self.scroll.get()));
+                self.scroll.set(scroll);
+                self.invalidate();
+            }
+            VK_RETURN if clip => {
+                if let Some(k) = self.sel.get() {
+                    self.activate_row(k, false);
+                }
             }
             VK_DELETE if self.expanded() && self.tab.get() == Tab::Shelf => {
                 self.shelf.borrow_mut().remove_selected();
@@ -2875,6 +2903,18 @@ impl App {
             unsafe {
                 SetTimer(Some(self.hwnd), T_PASTE, 90, None);
             }
+        }
+    }
+
+    /// Opens an image entry's saved PNG in the default viewer.
+    fn open_image(&self, k: usize) {
+        let Some(idx) = self.store_idx(k) else { return };
+        let path = {
+            let s = self.store.borrow();
+            s.image_path(s.items()[idx].id)
+        };
+        unsafe {
+            windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         }
     }
 

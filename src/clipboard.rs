@@ -303,11 +303,11 @@ unsafe fn encode_job(job: &ImageJob) -> Result<(u32, u32)> {
         let full: IWICBitmapSource = conv.cast()?;
         save_png(&wic, &full, &job.img)?;
 
-        // thumbnail: at most 68 px tall and 160 px wide, never upscaled
-        let mut th = h.min(68);
+        // thumbnail: at most 120 px tall and 240 px wide, never upscaled (it covers a 54x40 box at 2x)
+        let mut th = h.min(120);
         let mut tw = ((w as f32 * th as f32 / h as f32).round() as u32).max(1);
-        if tw > 160 {
-            tw = 160;
+        if tw > 240 {
+            tw = 240;
             th = ((h as f32 * tw as f32 / w as f32).round() as u32).max(1);
         }
         let scaler = wic.CreateBitmapScaler()?;

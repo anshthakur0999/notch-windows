@@ -190,6 +190,8 @@ pub enum Hit {
     Row(usize),
     RowPin(usize),
     RowDel(usize),
+    /// The eye button of an image row (hover shows its preview card, click opens the image).
+    RowEye(usize),
     TabTimer,
     /// The "set a time" form: the two boxes, a preset chip, and Start.
     TimerField,
@@ -510,6 +512,8 @@ pub struct View<'a> {
     pub hover: Hit,
     /// Highlighted clipboard row (the one under the pointer), by list position.
     pub sel: Option<usize>,
+    /// Clipboard row whose preview card is showing, by list position.
+    pub preview: Option<usize>,
     pub scroll: f32,
     pub items: &'a [ClipItem],
     pub store: &'a Store,
