@@ -70,6 +70,8 @@ Hover the tray icon to see which ones are active.
 * Click an entry to paste it into the app you were in. Hold `Shift` while clicking to only copy it.
 * Type to search. `Esc` clears the search, and a second `Esc` closes the pill.
 * Hover an entry to **pin** it (pinned entries are kept forever) or remove it with **✕**.
+* `↑` `↓` move through the list and `Enter` pastes the highlighted entry.
+* Hover the eye button on an image to see it bigger; click the eye to open it in your image viewer.
 * Text, links, code and images are all kept. Passwords copied from a password manager are never
   recorded. You can pause recording from the tray menu.
 * Each time you copy, the pill briefly widens to say **Copied** and shows what it was. Click it to
