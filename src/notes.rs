@@ -664,6 +664,13 @@ unsafe extern "system" fn subclass(
                 crate::app::with_app(|a| if horizontal { a.on_hwheel(delta) } else { a.on_wheel(delta) });
                 return LRESULT(0);
             }
+            if msg == WM_MOUSEWHEEL {
+                // RichEdit scrolls whole lines once a full notch has built up, then animates, so a
+                // touchpad's small deltas arrive as jerky jumps. Scroll by pixels instead.
+                let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
+                unsafe { wheel_scroll(hwnd, delta) };
+                return LRESULT(0);
+            }
         }
         WM_SETFOCUS => {
             crate::app::with_app(|a| a.on_notes_focus());
@@ -677,6 +684,28 @@ unsafe extern "system" fn subclass(
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
+thread_local! {
+    /// Sub-pixel wheel scroll carried over to the next wheel message.
+    static WHEEL_REST: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// Scrolls the note editor by `delta` wheel units: 60 DIPs a notch, like the pill's own lists.
+unsafe fn wheel_scroll(h: HWND, delta: i16) {
+    unsafe {
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h).max(96) as f32;
+        let want = -(delta as f32) / 120.0 * 60.0 * dpi / 96.0 + WHEEL_REST.get();
+        let step = want.trunc();
+        WHEEL_REST.set(want - step);
+        if step == 0.0 {
+            return;
+        }
+        let mut pt = POINT::default();
+        send(h, EM_GETSCROLLPOS, 0, &mut pt as *mut POINT as isize);
+        pt.y = (pt.y + step as i32).max(0); // RichEdit clamps the bottom end itself
+        send(h, EM_SETSCROLLPOS, 0, &pt as *const POINT as isize);
+    }
 }
 
 unsafe extern "system" fn edit_subclass(
