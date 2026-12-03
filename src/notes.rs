@@ -691,11 +691,11 @@ thread_local! {
     static WHEEL_REST: Cell<f32> = const { Cell::new(0.0) };
 }
 
-/// Scrolls the note editor by `delta` wheel units: 60 DIPs a notch, like the pill's own lists.
+/// Scrolls the note editor by `delta` wheel units: 36 DIPs a notch (60 felt too fast for text).
 unsafe fn wheel_scroll(h: HWND, delta: i16) {
     unsafe {
         let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h).max(96) as f32;
-        let want = -(delta as f32) / 120.0 * 60.0 * dpi / 96.0 + WHEEL_REST.get();
+        let want = -(delta as f32) / 120.0 * 36.0 * dpi / 96.0 + WHEEL_REST.get();
         let step = want.trunc();
         WHEEL_REST.set(want - step);
         if step == 0.0 {
