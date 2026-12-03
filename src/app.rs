@@ -307,6 +307,9 @@ pub struct App {
     dragging_out: Cell<bool>,
     shelf_toast: Cell<Option<(usize, usize)>>,
     press: Cell<Option<(Hit, i32, i32)>>,
+    /// The button went down on a tab, which switched it then: the release must not click again,
+    /// as the tabs have moved under the pointer.
+    tab_pressed: Cell<bool>,
     /// The seek bar is being dragged: how far along the pointer is (0..1). It seeks on release.
     scrub: Cell<Option<f32>>,
     /// Live media: the worker that follows Windows' media session, what it last reported, the
@@ -428,6 +431,7 @@ impl App {
             dragging_out: Cell::new(false),
             shelf_toast: Cell::new(None),
             press: Cell::new(None),
+            tab_pressed: Cell::new(false),
             scrub: Cell::new(None),
             media: Media::start(hwnd, WM_APP_MEDIA),
             track: RefCell::new(None),
@@ -1880,6 +1884,7 @@ impl App {
     /// The button went down: on a tile that may be the start of a drag out.
     fn on_press(&self, px: i32, py: i32) {
         self.press.set(None);
+        self.tab_pressed.set(false);
         if !self.expanded() {
             return;
         }
@@ -1889,6 +1894,7 @@ impl App {
         }
         // tabs switch on press, so the pill answers the finger going down; the release then finds the tab already on
         if matches!(hit, Hit::TabNotes | Hit::TabClip | Hit::TabTimer | Hit::TabShelf | Hit::TabMedia | Hit::TabDevices) {
+            self.tab_pressed.set(true);
             self.on_click(px, py, false);
         }
         if hit == Hit::MediaSeek {
@@ -2515,7 +2521,9 @@ impl App {
         let (x, y) = (self.to_dip(px), self.to_dip(py));
         if crate::log_enabled() {
             crate::log(&format!(
-                "CLICK dip=({x:.0},{y:.0}) open={} expanded={} hit={:?}",
+                "CLICK dip=({x:.0},{y:.0}) size={:?} capsule={:?} open={} expanded={} hit={:?}",
+                self.size(),
+                self.capsule(),
                 self.open.get(),
                 self.expanded(),
                 self.hit_at(x, y)
@@ -3398,7 +3406,9 @@ impl App {
                 WM_LBUTTONUP => {
                     let (x, y) = window::mouse_xy(lp);
                     self.press.set(None);
-                    if self.scrub.get().is_some() {
+                    if self.tab_pressed.replace(false) {
+                        // the press already switched the tab
+                    } else if self.scrub.get().is_some() {
                         self.end_scrub(x);
                     } else {
                         self.on_click(x, y, key_down(VK_SHIFT));
